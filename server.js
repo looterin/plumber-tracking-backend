@@ -4,35 +4,34 @@ const cors = require("cors");
 const app = express();
 const port = process.env.PORT || 4000;
 
-// In-memory storage
+// =============== IN-MEMORY STORAGE ===============
 // jobId -> { jobId, issueType, lat, lng, status, createdAt, assignedDriverId }
 const jobs = new Map();
 
 // jobId -> { lat, lng, updatedAt }
 const jobLocations = new Map();
 
-app.use(
-  cors({
-    origin: "*", // later lock to your domain
-  })
-);
-app.use(express.json());
-
-// Helper to generate simple job IDs like JOB0001, JOB0002, ...
+// simple auto-increment job ids
 let nextJobNumber = 1;
 function generateJobId() {
   const num = String(nextJobNumber++).padStart(4, "0");
   return "JOB" + num;
 }
 
-// Health check
+app.use(
+  cors({
+    origin: "*", // later lock this to your domain
+  })
+);
+app.use(express.json());
+
+// =============== HEALTH CHECK ===============
 app.get("/", (req, res) => {
   res.json({ ok: true, service: "plumber-tracking-backend" });
 });
 
-//
-// STEP 2: CREATE JOB (customer side)
-//
+// =============== STEP 1 & 2: CREATE EMERGENCY JOB ===============
+// Customer calls this from request.html
 app.post("/api/create-job", (req, res) => {
   const { issueType, lat, lng } = req.body || {};
 
@@ -40,9 +39,7 @@ app.post("/api/create-job", (req, res) => {
     return res.status(400).json({ error: "issueType is required" });
   }
   if (typeof lat !== "number" || typeof lng !== "number") {
-    return res
-      .status(400)
-      .json({ error: "lat and lng (numbers) are required" });
+    return res.status(400).json({ error: "lat and lng (numbers) are required" });
   }
 
   const jobId = generateJobId();
@@ -53,27 +50,70 @@ app.post("/api/create-job", (req, res) => {
     issueType,
     lat,
     lng,
-    status: "pending", // later: pending -> assigned -> en_route -> completed
+    status: "pending", // pending -> assigned -> en_route/completed (later)
     createdAt,
     assignedDriverId: null,
   };
 
   jobs.set(jobId, job);
-
   console.log("Created job:", job);
 
-  // respond with jobId so frontend can redirect to track page
   res.json({ jobId, job });
 });
 
-// OPTIONAL: debug route to see all jobs (for you only, not customer-facing)
+// Optional debug: see all jobs
 app.get("/api/jobs", (req, res) => {
   res.json({ jobs: Array.from(jobs.values()) });
 });
 
-//
-// Existing driver location update
-//
+// =============== DRIVER BOARD: GET JOBS ===============
+// For now, assume SINGLE driver with id "driver-1"
+const DRIVER_ID = "driver-1";
+
+// Driver board polls this endpoint
+app.get("/api/driver-jobs", (req, res) => {
+  const allJobs = Array.from(jobs.values());
+
+  const activeJob =
+    allJobs.find(
+      (j) => j.status === "assigned" && j.assignedDriverId === DRIVER_ID
+    ) || null;
+
+  const pendingJobs = allJobs.filter((j) => j.status === "pending");
+
+  res.json({ pendingJobs, activeJob });
+});
+
+// =============== DRIVER ACCEPT JOB ===============
+// Called when driver hits "Accept" on driver-board.html
+app.post("/api/accept-job", (req, res) => {
+  const { jobId } = req.body || {};
+  if (!jobId) {
+    return res.status(400).json({ error: "jobId is required" });
+  }
+
+  const job = jobs.get(jobId);
+  if (!job) {
+    return res.status(404).json({ error: "Job not found" });
+  }
+
+  if (job.status !== "pending") {
+    return res
+      .status(400)
+      .json({ error: `Job is not pending (current: ${job.status})` });
+  }
+
+  // Assign to our single driver
+  job.status = "assigned";
+  job.assignedDriverId = DRIVER_ID;
+  jobs.set(jobId, job);
+
+  console.log(`Job ${jobId} accepted by ${DRIVER_ID}`);
+
+  res.json({ ok: true, job });
+});
+
+// =============== DRIVER LOCATION UPDATE (EXISTING) ===============
 app.post("/api/update-location", (req, res) => {
   const { jobId, lat, lng } = req.body || {};
 
@@ -82,7 +122,6 @@ app.post("/api/update-location", (req, res) => {
   }
 
   const updatedAt = new Date().toISOString();
-
   jobLocations.set(jobId, { lat, lng, updatedAt });
 
   console.log("Updated location:", jobId, lat, lng, updatedAt);
@@ -90,7 +129,7 @@ app.post("/api/update-location", (req, res) => {
   res.json({ ok: true, jobId, lat, lng, updatedAt });
 });
 
-// Existing customer GET latest location
+// =============== CUSTOMER POLL LOCATION (EXISTING) ===============
 app.get("/api/location", (req, res) => {
   const { jobId } = req.query;
   if (!jobId) {
@@ -105,6 +144,7 @@ app.get("/api/location", (req, res) => {
   res.json(data);
 });
 
+// =============== START SERVER ===============
 app.listen(port, () => {
   console.log(`Plumber tracking backend running on port ${port}`);
 });
